@@ -4,6 +4,19 @@ import { ApiError } from '../utils/ApiError.js';
 import { config } from '../config/index.js';
 import { hash, genOtp } from '../utils/crypto.js';
 
+const normalizeSex = (value) => {
+  const v = String(value || '').trim().toLowerCase();
+  const map = {
+    male: 'male',
+    female: 'female',
+    'non-binary': 'other',
+    'prefer not to say': 'prefer_not',
+    other: 'other',
+    prefer_not: 'prefer_not',
+  };
+  return map[v];
+};
+
 const setRefreshCookie = (res, token) => {
   res.cookie('refreshToken', token, {
     httpOnly: true, secure: config.cookieSecure, sameSite: 'strict',
@@ -20,7 +33,7 @@ export const signup = async (req, res, next) => {
     const passcodeHash = await User.hashPasscode(passcode);
     const code = genOtp();
     const user = await User.create({
-      fullName, nickname, email, age, sex, passcodeHash, status: 'pending',
+      fullName, nickname, email, age, sex: normalizeSex(sex), passcodeHash, status: 'pending',
       otp: { codeHash: hash(code), purpose: 'signup', expiresAt: new Date(Date.now() + 10 * 60 * 1000), attempts: 0 },
     });
     console.log(`[DEV OTP] signup ${nickname}: ${code}`);
@@ -183,7 +196,7 @@ export const updateProfile = async (req, res, next) => {
     if (fullName) req.user.fullName = fullName;
     if (email) req.user.email = email.toLowerCase();
     if (age !== undefined) req.user.age = age;
-    if (sex) req.user.sex = sex;
+    if (sex) req.user.sex = normalizeSex(sex) || req.user.sex;
     await req.user.save();
     res.json({ success: true, user: req.user.toPublic() });
   } catch (error) {
