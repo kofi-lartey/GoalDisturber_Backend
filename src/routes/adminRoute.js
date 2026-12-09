@@ -1,0 +1,10 @@
+import express from 'express';
+import { protect } from '../middleware/auth.js';
+import * as a from '../controllers/adminController.js';
+const adminRouter = express.Router();
+adminRouter.post('/scheduler/run', protect, a.runScheduler);
+adminRouter.post('/notifications/dispatch', protect, a.dispatchNotifications);
+adminRouter.get('/metrics', protect, a.getMetrics);
+adminRouter.get('/prompts', protect, a.listPrompts);
+adminRouter.post('/prompts', protect, a.upsertPrompt);
+export default adminRouter;

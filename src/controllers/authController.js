@@ -1,0 +1,221 @@
+import crypto from 'crypto';
+import User from '../models/User.js';
+import { ApiError } from '../utils/ApiError.js';
+import { config } from '../config/index.js';
+import { hash, genOtp } from '../utils/crypto.js';
+
+const setRefreshCookie = (res, token) => {
+  res.cookie('refreshToken', token, {
+    httpOnly: true, secure: config.cookieSecure, sameSite: 'strict',
+    path: '/api/v1/auth/refresh', maxAge: 30 * 24 * 60 * 60 * 1000,
+  });
+};
+
+export const signup = async (req, res, next) => {
+  try {
+    const { fullName, nickname, email, age, sex, passcode } = req.body;
+    if (!fullName || !nickname || !email || !passcode) throw new ApiError(400, 'Missing fields', 'VALIDATION_ERROR');
+    const exists = await User.findOne({ $or: [{ nickname: nickname.toLowerCase() }, { email: email.toLowerCase() }] });
+    if (exists) throw new ApiError(409, 'Account already exists', 'CONFLICT');
+    const passcodeHash = await User.hashPasscode(passcode);
+    const code = genOtp();
+    const user = await User.create({
+      fullName, nickname, email, age, sex, passcodeHash, status: 'pending',
+      otp: { codeHash: hash(code), purpose: 'signup', expiresAt: new Date(Date.now() + 10 * 60 * 1000), attempts: 0 },
+    });
+    console.log(`[DEV OTP] signup ${nickname}: ${code}`);
+    res.status(201).json({ success: true, message: 'OTP sent', nickname: user.nickname });
+  } catch (error) {
+    console.error('Error in auth controller:', error);
+    next(error);
+  }
+};
+
+export const verifyOtp = async (req, res, next) => {
+  try {
+    const { nickname, code } = req.body;
+    const user = await User.findOne({ nickname: nickname.toLowerCase() }).select('+passcodeHash +otp');
+    if (!user || !user.otp || user.otp.purpose !== 'signup') throw new ApiError(400, 'Invalid request', 'INVALID_OTP');
+    if (user.otp.expiresAt < new Date()) throw new ApiError(400, 'OTP expired', 'OTP_EXPIRED');
+    if (user.otp.attempts >= 5) throw new ApiError(429, 'Too many attempts', 'RATE_LIMITED');
+    user.otp.attempts += 1;
+    if (user.otp.codeHash !== hash(code)) { await user.save(); throw new ApiError(400, 'Invalid code', 'INVALID_OTP'); }
+    user.status = 'active';
+    user.otp = undefined;
+    const refresh = crypto.randomUUID();
+    user.refreshTokens.push({ tokenHash: hash(refresh), expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) });
+    await user.save();
+    setRefreshCookie(res, refresh);
+    const access = user.issueAccessToken();
+    res.json({ success: true, accessToken: access, user: user.toPublic() });
+  } catch (error) {
+    console.error('Error in auth controller:', error);
+    next(error);
+  }
+};
+
+export const resendOtp = async (req, res, next) => {
+  try {
+    const { nickname } = req.body;
+    const user = await User.findOne({ nickname: nickname.toLowerCase() });
+    if (!user || user.status !== 'pending') return res.json({ success: true, message: 'If account exists, OTP sent' });
+    const code = genOtp();
+    user.otp = { codeHash: hash(code), purpose: 'signup', expiresAt: new Date(Date.now() + 10 * 60 * 1000), attempts: 0 };
+    await user.save();
+    console.log(`[DEV OTP] resend ${nickname}: ${code}`);
+    res.json({ success: true, message: 'OTP sent' });
+  } catch (error) {
+    console.error('Error in auth controller:', error);
+    next(error);
+  }
+};
+
+export const login = async (req, res, next) => {
+  try {
+    const { nickname, passcode } = req.body;
+    const user = await User.findOne({ nickname: (nickname || '').toLowerCase() }).select('+passcodeHash');
+    if (!user) throw new ApiError(401, 'Invalid credentials', 'INVALID_CREDENTIALS');
+    const ok = await user.verifyPasscode(passcode);
+    if (!ok) throw new ApiError(401, 'Invalid credentials', 'INVALID_CREDENTIALS');
+    if (user.status !== 'active') throw new ApiError(403, 'Account not active', 'FORBIDDEN');
+    const refresh = crypto.randomUUID();
+    user.refreshTokens.push({ tokenHash: hash(refresh), expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) });
+    await user.save();
+    setRefreshCookie(res, refresh);
+    res.json({ success: true, accessToken: user.issueAccessToken(), user: user.toPublic() });
+  } catch (error) {
+    console.error('Error in auth controller:', error);
+    next(error);
+  }
+};
+
+export const refresh = async (req, res, next) => {
+  try {
+    const token = req.cookies?.refreshToken || req.body?.refreshToken;
+    if (!token) throw new ApiError(401, 'No refresh token', 'UNAUTHORIZED');
+    const th = hash(token);
+    const user = await User.findOne({ 'refreshTokens.tokenHash': th });
+    if (!user) throw new ApiError(401, 'Invalid refresh token', 'UNAUTHORIZED');
+    const rt = user.refreshTokens.find(r => r.tokenHash === th);
+    if (!rt || rt.expiresAt < new Date()) throw new ApiError(401, 'Refresh token expired', 'UNAUTHORIZED');
+    // rotate
+    user.refreshTokens = user.refreshTokens.filter(r => r.tokenHash !== th);
+    const newRefresh = crypto.randomUUID();
+    user.refreshTokens.push({ tokenHash: hash(newRefresh), expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) });
+    await user.save();
+    setRefreshCookie(res, newRefresh);
+    res.json({ success: true, accessToken: user.issueAccessToken() });
+  } catch (error) {
+    console.error('Error in auth controller:', error);
+    next(error);
+  }
+};
+
+export const logout = async (req, res, next) => {
+  try {
+    if (req.user) {
+      const token = req.cookies?.refreshToken;
+      if (token) {
+        const th = hash(token);
+        req.user.refreshTokens = req.user.refreshTokens.filter(r => r.tokenHash !== th);
+        await req.user.save();
+      }
+    }
+    res.clearCookie('refreshToken', { path: '/api/v1/auth/refresh' });
+    res.json({ success: true });
+  } catch (e) { console.error('Error in logout:', e); next(e); }
+};
+
+export const forgotPassword = async (req, res, next) => {
+  try {
+    const { nickname } = req.body;
+    const user = await User.findOne({ nickname: (nickname || '').toLowerCase() });
+    if (user && user.status === 'active') {
+      const code = genOtp();
+      user.otp = { codeHash: hash(code), purpose: 'reset', expiresAt: new Date(Date.now() + 10 * 60 * 1000), attempts: 0 };
+      await user.save();
+      console.log(`[DEV OTP] reset ${nickname}: ${code}`);
+    }
+    res.json({ success: true, message: 'If account exists, OTP sent' });
+  } catch (error) {
+    console.error('Error in auth controller:', error);
+    next(error);
+  }
+};
+
+export const resetPassword = async (req, res, next) => {
+  try {
+    const { nickname, code, newPasscode } = req.body;
+    const user = await User.findOne({ nickname: (nickname || '').toLowerCase() }).select('+passcodeHash +otp');
+    if (!user || !user.otp || user.otp.purpose !== 'reset') throw new ApiError(400, 'Invalid request', 'INVALID_OTP');
+    if (user.otp.expiresAt < new Date()) throw new ApiError(400, 'OTP expired', 'OTP_EXPIRED');
+    if (user.otp.attempts >= 5) throw new ApiError(429, 'Too many attempts', 'RATE_LIMITED');
+    user.otp.attempts += 1;
+    if (user.otp.codeHash !== hash(code)) { await user.save(); throw new ApiError(400, 'Invalid code', 'INVALID_OTP'); }
+    user.passcodeHash = await User.hashPasscode(newPasscode);
+    user.otp = undefined;
+    user.refreshTokens = [];
+    await user.save();
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Error in auth controller:', error);
+    next(error);
+  }
+};
+
+export const getMe = async (req, res, next) => {
+  try { res.json({ success: true, user: req.user.toPublic() }); } catch (error) {
+    console.error('Error in auth controller:', error);
+    next(error);
+  }
+};
+
+export const getProfile = async (req, res, next) => {
+  try { res.json({ success: true, user: req.user.toPublic() }); } catch (error) {
+    console.error('Error in auth controller:', error);
+    next(error);
+  }
+};
+
+export const updateProfile = async (req, res, next) => {
+  try {
+    const { fullName, email, age, sex } = req.body;
+    if (fullName) req.user.fullName = fullName;
+    if (email) req.user.email = email.toLowerCase();
+    if (age !== undefined) req.user.age = age;
+    if (sex) req.user.sex = sex;
+    await req.user.save();
+    res.json({ success: true, user: req.user.toPublic() });
+  } catch (error) {
+    console.error('Error in auth controller:', error);
+    next(error);
+  }
+};
+
+export const changePassword = async (req, res, next) => {
+  try {
+    const { currentPasscode, newPasscode } = req.body;
+    const user = await User.findById(req.user._id).select('+passcodeHash');
+    if (!(await user.verifyPasscode(currentPasscode))) throw new ApiError(401, 'Invalid current passcode', 'INVALID_CREDENTIALS');
+    user.passcodeHash = await User.hashPasscode(newPasscode);
+    user.refreshTokens = [];
+    await user.save();
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Error in auth controller:', error);
+    next(error);
+  }
+};
+
+export const deleteAccount = async (req, res, next) => {
+  try {
+    req.user.status = 'deleted';
+    req.user.refreshTokens = [];
+    await req.user.save();
+    res.clearCookie('refreshToken', { path: '/api/v1/auth/refresh' });
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Error in auth controller:', error);
+    next(error);
+  }
+};

@@ -1,0 +1,67 @@
+import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { config } from '../config/index.js';
+
+const RefreshTokenSchema = new mongoose.Schema({
+  tokenHash: { type: String, required: true },
+  createdAt: { type: Date, default: Date.now },
+  expiresAt: { type: Date, required: true },
+  userAgent: String,
+  ip: String,
+}, { _id: true });
+
+const UserSchema = new mongoose.Schema({
+  fullName: { type: String, required: true, trim: true, maxlength: 100 },
+  nickname: { type: String, required: true, unique: true, trim: true, lowercase: true, maxlength: 30 },
+  email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  age: { type: Number },
+  sex: { type: String, enum: ['male','female','other','prefer_not'] },
+  passcodeHash: { type: String, required: true, select: false },
+  status: { type: String, enum: ['pending','active','suspended','deleted'], default: 'active' },
+  role: { type: String, enum: ['user','admin','superadmin'], default: 'user' },
+  otp: {
+    codeHash: String,
+    purpose: { type: String, enum: ['signup','reset'] },
+    expiresAt: Date,
+    attempts: { type: Number, default: 0 },
+  },
+  refreshTokens: [RefreshTokenSchema],
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+}, { timestamps: true });
+
+UserSchema.pre('save', function (next) {
+  this.updatedAt = new Date();
+  next();
+});
+
+UserSchema.methods.verifyPasscode = async function (entered) {
+  return bcrypt.compare(entered, this.passcodeHash);
+};
+
+UserSchema.statics.hashPasscode = async function (p) {
+  return bcrypt.hash(p, 12);
+};
+
+UserSchema.methods.issueAccessToken = function () {
+  return jwt.sign({ id: this._id.toString(), v: this.updatedAt.getTime() }, config.jwtSecret, {
+    expiresIn: config.jwtAccessExpire,
+  });
+};
+
+UserSchema.methods.toPublic = function () {
+  return {
+    id: this._id.toString(),
+    fullName: this.fullName,
+    nickname: this.nickname,
+    email: this.email,
+    age: this.age,
+    sex: this.sex,
+    status: this.status,
+    createdAt: this.createdAt,
+    updatedAt: this.updatedAt,
+  };
+};
+
+export default mongoose.model('User', UserSchema);
