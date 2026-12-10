@@ -31,9 +31,8 @@ const UserSchema = new mongoose.Schema({
   updatedAt: { type: Date, default: Date.now },
 }, { timestamps: true });
 
-UserSchema.pre('save', function (next) {
+UserSchema.pre('save', function () {
   this.updatedAt = new Date();
-  next();
 });
 
 UserSchema.methods.verifyPasscode = async function (entered) {
