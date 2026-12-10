@@ -15,6 +15,7 @@ import goalRoute from './src/routes/goalRoute.js';
 import wallRoute from './src/routes/wallRoute.js';
 import calendarRoute from './src/routes/calendarRoute.js';
 import integrationRoute from './src/routes/integrationRoute.js';
+import settingsRoute from './src/routes/settingsRoute.js';
 import aiRoute from './src/routes/aiRoute.js';
 import adminRoute from './src/routes/adminRoute.js';
 import internalRoute from './src/routes/internalRoute.js';
@@ -48,6 +49,9 @@ app.get('/api/v1/health/ready', async (req, res) => {
 app.use('/api/v1/goals', goalRoute);
 app.use('/api/v1/wall', wallRoute);
 app.use('/api/v1/me', calendarRoute);
+app.use('/api/v1/calendar', calendarRoute);
+app.use('/api/v1/integrations', integrationRoute);
+app.use('/api/v1/settings', settingsRoute);
 app.use('/api/v1/ai', aiRoute);
 app.use('/api/v1/admin', adminRoute);
 app.use('/api/v1/superadmin', superAdminRoute);

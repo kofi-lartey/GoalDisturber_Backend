@@ -14,6 +14,7 @@ notificationRouter.post('/notifications/mark-all-read', protect, n.markAllRead);
 
 notificationRouter.get('/alerts', protect, n.getAlerts);
 
+notificationRouter.get('/push/vapid-public-key', n.getVapidPublicKey);
 notificationRouter.post('/push-subscriptions', protect, n.registerPush);
 notificationRouter.delete('/push-subscriptions/:id', protect, n.deletePush);
 

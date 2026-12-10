@@ -14,5 +14,6 @@ calendarRouter.delete('/integrations/:provider', c.disconnectIntegration);
 calendarRouter.post('/integrations/email/verify', c.verifyEmail);
 calendarRouter.post('/integrations/telegram/link', c.telegramLink);
 calendarRouter.post('/integrations/whatsapp/opt-in', c.whatsappOptIn);
+calendarRouter.post('/integrations/sms/opt-in', c.smsOptIn);
 
 export default calendarRouter;

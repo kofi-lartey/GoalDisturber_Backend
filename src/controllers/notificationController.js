@@ -63,6 +63,14 @@ export const getAlerts = async (req, res, next) => {
   } catch (e) { console.error('Error in getAlerts:', e); next(e); }
 };
 
+export const getVapidPublicKey = async (req, res, next) => {
+  try {
+    const key = process.env.VAPID_PUBLIC_KEY;
+    if (!key) return res.status(503).json({ error: { code: 'NOT_CONFIGURED', message: 'VAPID_PUBLIC_KEY not configured' } });
+    res.json({ publicKey: key });
+  } catch (e) { console.error('Error in getVapidPublicKey:', e); next(e); }
+};
+
 export const registerPush = async (req, res, next) => {
   try {
     const { endpoint, keys, userAgent, platform } = req.body;

@@ -11,6 +11,34 @@ const RefreshTokenSchema = new mongoose.Schema({
   ip: String,
 }, { _id: true });
 
+const SettingsSchema = new mongoose.Schema({
+  notifications: {
+    whatsapp: { type: Boolean, default: false },
+    sms: { type: Boolean, default: false },
+    webPush: { type: Boolean, default: false },
+    dailyEmail: { type: Boolean, default: false },
+    telegram: { type: Boolean, default: false },
+    emailFrequency: { type: String, enum: ['daily','weekly','monthly','off'], default: 'monthly' },
+    smsFrequency: { type: String, enum: ['daily','weekly','monthly','off'], default: 'weekly' },
+    telegramFrequency: { type: String, enum: ['daily','weekly','monthly','off'], default: 'daily' },
+    whatsappFrequency: { type: String, enum: ['daily','weekly','monthly','off'], default: 'daily' },
+  },
+  appearance: {
+    theme: { type: String, enum: ['light','dark','system'], default: 'system' },
+    compact: { type: Boolean, default: false },
+    reduceMotion: { type: Boolean, default: false },
+  },
+  privacy: {
+    profileVisibility: { type: String, enum: ['public','private','friends'], default: 'private' },
+    goalWallSharing: { type: Boolean, default: false },
+  },
+  security: {
+    twoFactorEnabled: { type: Boolean, default: false },
+    twoFactorSecret: { type: String, select: false },
+    pendingEmail: { type: String, lowercase: true, trim: true },
+  },
+}, { _id: false });
+
 const UserSchema = new mongoose.Schema({
   fullName: { type: String, required: true, trim: true, maxlength: 100 },
   nickname: { type: String, required: true, unique: true, trim: true, lowercase: true, maxlength: 30 },
@@ -27,6 +55,7 @@ const UserSchema = new mongoose.Schema({
     attempts: { type: Number, default: 0 },
   },
   refreshTokens: [RefreshTokenSchema],
+  settings: { type: SettingsSchema, default: () => ({}) },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },
 }, { timestamps: true });
@@ -58,6 +87,7 @@ UserSchema.methods.toPublic = function () {
     age: this.age,
     sex: this.sex,
     status: this.status,
+    settings: this.settings || {},
     createdAt: this.createdAt,
     updatedAt: this.updatedAt,
   };
