@@ -1,4 +1,5 @@
 import { Integration } from '../models/Integration.js';
+import User from '../models/User.js';
 import Goal from '../models/Goal.js';
 import Checkin from '../models/Checkin.js';
 import { ApiError } from '../utils/ApiError.js';
@@ -185,7 +186,19 @@ export const listIntegrations = async (req, res, next) => {
 
 export const disconnectIntegration = async (req, res, next) => {
   try {
-    await Integration.deleteOne({ userId: req.user._id, provider: req.params.provider });
+    const provider = req.params.provider;
+    await Integration.deleteOne({ userId: req.user._id, provider });
+
+    // Clear telegram fields on user if disconnecting telegram
+    if (provider === 'telegram') {
+      await User.findByIdAndUpdate(req.user._id, {
+        telegramChatId: null,
+        telegramLinked: false,
+        telegramLinkedAt: null,
+        $set: { 'settings.notifications.telegram': false },
+      });
+    }
+
     res.status(204).send();
   } catch (e) { console.error('Error in disconnectIntegration:', e); next(e); }
 };
@@ -196,8 +209,19 @@ export const verifyEmail = async (req, res, next) => {
 
 export const telegramLink = async (req, res, next) => {
   try {
-    const token = crypto.randomBytes(16).toString('hex');
-    res.json({ success: true, deepLink: `https://t.me/${process.env.TELEGRAM_BOT_USERNAME || 'GoalDisturberBot'}?start=${token}`, token });
+    const token = crypto.randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 min
+
+    // Invalidate previous pending tokens
+    await Integration.deleteMany({ userId: req.user._id, provider: 'telegram', status: 'pending' });
+
+    await Integration.findOneAndUpdate(
+      { userId: req.user._id, provider: 'telegram' },
+      { userId: req.user._id, provider: 'telegram', status: 'pending', meta: { token, expiresAt } },
+      { upsert: true, new: true }
+    );
+
+    res.json({ success: true, deepLink: `https://t.me/${process.env.TELEGRAM_BOT_USERNAME || 'GoalDisturberBot'}?start=${token}`, token, expiresAt });
   } catch (e) { console.error('Error in telegramLink:', e); next(e); }
 };
 

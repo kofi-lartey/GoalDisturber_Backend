@@ -56,6 +56,9 @@ const UserSchema = new mongoose.Schema({
   },
   refreshTokens: [RefreshTokenSchema],
   settings: { type: SettingsSchema, default: () => ({}) },
+  telegramChatId: { type: String, default: null, index: true },
+  telegramLinked: { type: Boolean, default: false },
+  telegramLinkedAt: { type: Date, default: null },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },
 }, { timestamps: true });

@@ -1,6 +1,8 @@
 import mongoose from 'mongoose';
 import { NotificationPreference, Notification, PushSubscription, Device, WebhookEvent } from '../models/Notification.js';
 import { ApiError } from '../utils/ApiError.js';
+import { Integration } from '../models/Integration.js';
+import User from '../models/User.js';
 
 export const getPrefs = async (req, res, next) => {
   try {
@@ -121,6 +123,120 @@ export const testNudge = async (req, res, next) => {
   } catch (e) { console.error('Error in testNudge:', e); next(e); }
 };
 
+export const telegramWebhook = async (req, res, next) => {
+  try {
+    const update = req.body;
+    const message = update?.message;
+    if (!message?.text) return res.sendStatus(200);
+
+    const chatId = String(message.chat?.id || message.from?.id);
+    const text = message.text.trim();
+
+    // Handle /start <token>
+    if (text.startsWith('/start')) {
+      const token = text.split(/\s+/)[1];
+      if (!token) {
+        // No token — just greet
+        await sendTelegramMessage(chatId, 'Welcome to GoalDistuber! Link your account from Settings to receive daily task reminders.');
+        return res.sendStatus(200);
+      }
+
+      // Find pending integration by token
+      const integration = await Integration.findOne({
+        provider: 'telegram',
+        status: 'pending',
+        'meta.token': token,
+        'meta.expiresAt': { $gt: new Date() },
+      });
+
+      if (!integration) {
+        await sendTelegramMessage(chatId, '❌ This link is invalid or has expired. Please generate a new one from GoalDistuber Settings.');
+        return res.sendStatus(200);
+      }
+
+      const user = await User.findById(integration.userId);
+      if (!user) {
+        await sendTelegramMessage(chatId, '❌ Account not found. Please try again.');
+        return res.sendStatus(200);
+      }
+
+      // Link the chat
+      user.telegramChatId = chatId;
+      user.telegramLinked = true;
+      user.telegramLinkedAt = new Date();
+      if (!user.settings) user.settings = {};
+      if (!user.settings.notifications) user.settings.notifications = {};
+      user.settings.notifications.telegram = true;
+      await user.save();
+
+      // Update integration status
+      integration.status = 'connected';
+      integration.meta.chatId = chatId;
+      integration.meta.linkedAt = new Date();
+      integration.connectedAt = new Date();
+      await integration.save();
+
+      await sendTelegramMessage(chatId, '✅ Telegram linked! You\'ll receive daily task reminders here.\n\nUse /stop to pause notifications anytime.');
+      return res.sendStatus(200);
+    }
+
+    // Handle /stop
+    if (text === '/stop') {
+      const user = await User.findOne({ telegramChatId: chatId });
+      if (user) {
+        user.telegramLinked = false;
+        if (user.settings?.notifications) user.settings.notifications.telegram = false;
+        await user.save();
+        await Integration.findOneAndUpdate(
+          { userId: user._id, provider: 'telegram' },
+          { status: 'disconnected' }
+        );
+        await sendTelegramMessage(chatId, '⏸ Daily reminders paused. Re-link anytime from GoalDistuber Settings.');
+      } else {
+        await sendTelegramMessage(chatId, 'No linked account found.');
+      }
+      return res.sendStatus(200);
+    }
+
+    // Handle /status
+    if (text === '/status') {
+      const user = await User.findOne({ telegramChatId: chatId });
+      if (!user || !user.telegramLinked) {
+        await sendTelegramMessage(chatId, 'Not linked. Connect from GoalDistuber Settings.');
+      } else {
+        await sendTelegramMessage(chatId,
+          `✅ Linked to GoalDistuber\n` +
+          `Notifications: ${user.settings?.notifications?.telegram ? 'ON' : 'OFF'}\n` +
+          `Frequency: ${user.settings?.notifications?.telegramFrequency || 'daily'}`
+        );
+      }
+      return res.sendStatus(200);
+    }
+
+    // Default: ignore unknown messages
+    res.sendStatus(200);
+  } catch (e) {
+    console.error('Telegram webhook error:', e);
+    res.sendStatus(200); // Always 200 to Telegram to prevent retries
+  }
+};
+
+async function sendTelegramMessage(chatId, text) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) {
+    console.log('[TELEGRAM:dev]', chatId, text);
+    return;
+  }
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'HTML' }),
+    });
+  } catch (err) {
+    console.error('Failed to send Telegram message:', err.message);
+  }
+}
 export const inboundWebhook = async (req, res, next) => {
   try {
     const eventId = req.headers['x-event-id'] || req.body?.id || `${req.params.provider}-${Date.now()}`;

@@ -17,7 +17,7 @@ function channelEnabled(settings, channel) {
   if (channel === 'push') return !!n.webPush;
   if (channel === 'whatsapp') return !!n.whatsapp;
   if (channel === 'sms') return !!n.sms;
-  if (channel === 'telegram') return true;
+  if (channel === 'telegram') return !!n.telegram;
   return true;
 }
 
@@ -69,7 +69,16 @@ const dispatchOne = async (n) => {
     if (n.channel === 'email') await sendEmail({ to: n.href, subject: n.title, text: n.message });
     else if (n.channel === 'sms') await sendSms({ to: n.href, message: n.message });
     else if (n.channel === 'whatsapp') await sendWhatsApp({ to: n.href, message: n.message });
-    else if (n.channel === 'telegram') await sendTelegram({ chatId: n.href, message: n.message });
+    else if (n.channel === 'telegram') {
+      const tgUser = await User.findById(n.userId).select('telegramChatId telegramLinked').lean();
+      if (!tgUser?.telegramLinked || !tgUser?.telegramChatId) {
+        n.status = 'dismissed';
+        n.sentAt = new Date();
+        await n.save();
+        return;
+      }
+      await sendTelegram({ chatId: tgUser.telegramChatId, message: n.message });
+    }
     else if (n.channel === 'push') await sendPushToUser(n.userId, { title: n.title, body: n.message, data: { href: n.href, notificationId: String(n._id) } });
 
     n.status = 'unread';
