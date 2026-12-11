@@ -1,4 +1,4 @@
-import mongoose from 'mongoose';
+﻿import mongoose from 'mongoose';
 import Goal from '../models/Goal.js';
 import { Notification } from '../models/Notification.js';
 import Checkin from '../models/Checkin.js';
@@ -30,7 +30,8 @@ export const listPrompts = async (req, res, next) => {
 export const upsertPrompt = async (req, res, next) => {
   try {
     const { category, systemPrompt, outputSchema, active } = req.body;
-    const p = await PromptTemplate.findOneAndUpdate({ category }, { category, systemPrompt, outputSchema, active, $inc: { version: 1 } }, { upsert: true, new: true });
+    const p = await PromptTemplate.findOneAndUpdate({ category }, { category, systemPrompt, outputSchema, active, $inc: { version: 1 } }, { upsert: true, returnDocument: 'after' });
     res.json({ success: true, prompt: p });
   } catch (e) { next(e); }
 };
+

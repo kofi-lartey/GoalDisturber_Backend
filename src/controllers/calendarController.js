@@ -1,4 +1,4 @@
-import { Integration } from '../models/Integration.js';
+﻿import { Integration } from '../models/Integration.js';
 import User from '../models/User.js';
 import Goal from '../models/Goal.js';
 import Checkin from '../models/Checkin.js';
@@ -43,7 +43,7 @@ async function buildUserEvents(userId, from, to) {
       events.push({
         id: `goal-${g._id}-month-${m.number || idx+1}`,
         type: 'month',
-        title: `${g.title} — Month ${m.number || idx+1}${m.title ? `: ${m.title}` : ''}`,
+        title: `${g.title} â€” Month ${m.number || idx+1}${m.title ? `: ${m.title}` : ''}`,
         start: start.toISOString(),
         end: new Date(start.getTime() + 60*60*1000).toISOString(),
         goalId: String(g._id),
@@ -115,7 +115,7 @@ export const googleConnect = async (req, res, next) => {
     await Integration.findOneAndUpdate(
       { userId: req.user._id, provider: 'google-calendar' },
       { userId: req.user._id, provider: 'google-calendar', status: 'pending', meta: { state } },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
     const url = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent('https://www.googleapis.com/auth/calendar.events')}&access_type=offline&prompt=consent&state=${encodeURIComponent(state)}`;
     res.json({ url });
@@ -155,7 +155,7 @@ export const microsoftConnect = async (req, res, next) => {
     const redirectUri = process.env.MICROSOFT_REDIRECT_URI || `${getBaseUrl(req)}/api/v1/integrations/microsoft-calendar/callback`;
     if (!clientId) return res.status(503).json({ error: { code: 'NOT_CONFIGURED', message: 'Microsoft Calendar is not configured. Set MICROSOFT_CLIENT_ID and MICROSOFT_REDIRECT_URI.' } });
     const state = crypto.randomBytes(16).toString('hex');
-    await Integration.findOneAndUpdate({ userId: req.user._id, provider: 'microsoft-calendar' }, { userId: req.user._id, provider: 'microsoft-calendar', status: 'pending', meta: { state } }, { upsert: true, new: true });
+    await Integration.findOneAndUpdate({ userId: req.user._id, provider: 'microsoft-calendar' }, { userId: req.user._id, provider: 'microsoft-calendar', status: 'pending', meta: { state } }, { upsert: true, returnDocument: 'after' });
     const url = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${encodeURIComponent(clientId)}&response_type=code&redirect_uri=${encodeURIComponent(redirectUri)}&response_mode=query&scope=${encodeURIComponent('offline_access Calendars.ReadWrite')}&state=${encodeURIComponent(state)}`;
     res.json({ url });
   } catch (e) { console.error('Error in microsoftConnect:', e); next(e); }
@@ -218,7 +218,7 @@ export const telegramLink = async (req, res, next) => {
     await Integration.findOneAndUpdate(
       { userId: req.user._id, provider: 'telegram' },
       { userId: req.user._id, provider: 'telegram', status: 'pending', meta: { token, expiresAt } },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
 
     res.json({ success: true, deepLink: `https://t.me/${process.env.TELEGRAM_BOT_USERNAME || 'GoalDisturberBot'}?start=${token}`, token, expiresAt });
@@ -229,7 +229,7 @@ export const whatsappOptIn = async (req, res, next) => {
   try {
     const { phone } = req.body;
     if (!phone) throw new ApiError(400, 'phone required', 'VALIDATION_ERROR');
-    await Integration.findOneAndUpdate({ userId: req.user._id, provider: 'whatsapp' }, { userId: req.user._id, provider: 'whatsapp', status: 'opted_in', meta: { phone } }, { upsert: true, new: true });
+    await Integration.findOneAndUpdate({ userId: req.user._id, provider: 'whatsapp' }, { userId: req.user._id, provider: 'whatsapp', status: 'opted_in', meta: { phone } }, { upsert: true, returnDocument: 'after' });
     res.json({ success: true });
   } catch (e) { console.error('Error in whatsappOptIn:', e); next(e); }
 };
@@ -238,7 +238,8 @@ export const smsOptIn = async (req, res, next) => {
   try {
     const { phone } = req.body;
     if (!phone) throw new ApiError(400, 'phone required', 'VALIDATION_ERROR');
-    await Integration.findOneAndUpdate({ userId: req.user._id, provider: 'sms' }, { userId: req.user._id, provider: 'sms', status: 'opted_in', meta: { phone } }, { upsert: true, new: true });
+    await Integration.findOneAndUpdate({ userId: req.user._id, provider: 'sms' }, { userId: req.user._id, provider: 'sms', status: 'opted_in', meta: { phone } }, { upsert: true, returnDocument: 'after' });
     res.json({ success: true });
   } catch (e) { console.error('Error in smsOptIn:', e); next(e); }
 };
+

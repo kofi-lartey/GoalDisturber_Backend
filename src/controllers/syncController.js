@@ -1,4 +1,4 @@
-import mongoose from 'mongoose';
+﻿import mongoose from 'mongoose';
 import { MutationLog, SyncCursor } from '../models/Sync.js';
 import Goal from '../models/Goal.js';
 import ProgressItem from '../models/ProgressItem.js';
@@ -70,7 +70,7 @@ export const push = async (req, res, next) => {
           const p = await ProgressItem.findOneAndUpdate(
             { goalId: m.payload.goalId, itemId: m.payload.itemId },
             { $set: { done: m.payload.done, completedAt: m.payload.completedAt ? new Date(m.payload.completedAt) : null, clientMutationId: m.clientMutationId, updatedAt: new Date() }, $inc: { version: 1 } },
-            { upsert: true, new: true }
+            { upsert: true, returnDocument: 'after' }
           );
           result = { version: p.version, updatedAt: p.updatedAt };
         }
@@ -91,3 +91,4 @@ export const resolveConflict = async (req, res, next) => {
     res.json({ success: true, resolution });
   } catch (e) { console.error('Error in resolveConflict:', e); next(e); }
 };
+
