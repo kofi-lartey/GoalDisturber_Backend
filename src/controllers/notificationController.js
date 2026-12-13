@@ -118,7 +118,17 @@ export const deleteDevice = async (req, res, next) => {
 
 export const testNudge = async (req, res, next) => {
   try {
-    const n = await Notification.create({ userId: req.user._id, type: 'test', channel: req.body.channel || 'inApp', title: 'Test nudge', message: 'This is a test notification', status: 'queued' });
+    const channel = req.body.channel || 'inApp';
+    const n = await Notification.create({
+      userId: req.user._id,
+      type: 'test',
+      channel,
+      title: req.body.title || 'Test nudge',
+      message: req.body.message || 'This is a test notification',
+      href: req.body.href || '/today',
+      status: 'queued',
+      scheduledFor: new Date(),
+    });
     res.status(201).json({ success: true, notification: n });
   } catch (e) { console.error('Error in testNudge:', e); next(e); }
 };
@@ -246,4 +256,5 @@ export const inboundWebhook = async (req, res, next) => {
     res.json({ success: true });
   } catch (e) { console.error('Error in inboundWebhook:', e); next(e); }
 };
+
 

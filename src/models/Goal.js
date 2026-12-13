@@ -5,9 +5,23 @@ const ItemSchema = new mongoose.Schema({
   type: { type: String, enum: ['learn','read','task','quiz','project','reward'], default: 'task' },
   title: String,
   description: String,
-}, { _id: false });
+  questions: [mongoose.Schema.Types.Mixed],
+  answers: [mongoose.Schema.Types.Mixed],
+  practicalExample: String,
+}, { _id: false, strict: false });
 
-const WeekSchema = new mongoose.Schema({ number: Number, items: [ItemSchema] }, { _id: false });
+const WeekSchema = new mongoose.Schema({
+  number: Number,
+  title: String,
+  learn: String,
+  read: String,
+  task: String,
+  practicalExample: String,
+  learnLinks: [String],
+  readLinks: [String],
+  taskLinks: [String],
+  items: [ItemSchema],
+}, { _id: false, strict: false });
 const MonthSchema = new mongoose.Schema({ number: Number, goal: String, weeks: [WeekSchema], quizzes: [ItemSchema], climax: [ItemSchema], rewards: [ItemSchema] }, { _id: false });
 
 const GoalSchema = new mongoose.Schema({

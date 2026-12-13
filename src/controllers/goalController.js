@@ -1,8 +1,13 @@
-import mongoose from 'mongoose';
+﻿import mongoose from 'mongoose';
 import Goal from '../models/Goal.js';
 import ProgressItem from '../models/ProgressItem.js';
 import Checkin from '../models/Checkin.js';
 import { ApiError } from '../utils/ApiError.js';
+import crypto from 'crypto';
+import path from 'path';
+import fsp from 'fs';
+import fsSync from 'fs';
+import { deleteStoredFile, publicFileUrl, absPathFromKey } from '../services/answerStorageService.js';
 import { hash } from '../utils/crypto.js';
 
 const oid = (id) => new mongoose.Types.ObjectId(id);
@@ -118,17 +123,47 @@ export const getProgress = async (req, res, next) => {
   } catch (error) { console.error('Error in getProgress:', error); next(error); }
 };
 
+function normalizeLinks(links = []) {
+  if (!Array.isArray(links)) return [];
+  return links
+    .map((l) => ({
+      url: String(l?.url || '').trim(),
+      label: String(l?.label || '').trim().slice(0, 200),
+      addedAt: l?.addedAt ? new Date(l.addedAt) : new Date(),
+      ...(l?._id ? { _id: l._id } : {}),
+    }))
+    .filter((l) => l.url)
+    .map((l) => {
+      if (!/^https?:\/\//i.test(l.url)) throw new ApiError(400, 'Answer links must start with http:// or https://', 'VALIDATION_ERROR');
+      return l;
+    })
+    .slice(0, 20);
+}
+
+function serializeAnswer(answer = {}) {
+  return {
+    links: (answer.links || []).map((l) => ({ _id: String(l._id), url: l.url, label: l.label || '', addedAt: l.addedAt })),
+    files: (answer.files || []).map((f) => ({ _id: String(f._id), name: f.name, originalName: f.originalName || f.name, mimeType: f.mimeType, size: f.size, url: f.url, provider: f.provider, uploadedAt: f.uploadedAt })),
+    note: answer.note || '',
+    updatedAt: answer.updatedAt || null,
+  };
+}
+
+function assertGoalAccess(goal, userId) {
+  if (!goal) throw new ApiError(404, 'Goal not found', 'NOT_FOUND');
+  if (goal.visibility === 'private' && goal.ownerId.toString() !== userId.toString()) throw new ApiError(403, 'Forbidden', 'FORBIDDEN');
+}
+
 export const getProgressItems = async (req, res, next) => {
   try {
     const goal = await Goal.findById(req.params.goalId).select('ownerId visibility');
-    if (!goal) throw new ApiError(404, 'Goal not found', 'NOT_FOUND');
-    if (goal.visibility === 'private' && goal.ownerId.toString() !== req.user._id.toString()) throw new ApiError(403, 'Forbidden', 'FORBIDDEN');
+    assertGoalAccess(goal, req.user._id);
     const { updatedSince } = req.query;
     const filter = { goalId: goal._id };
     if (updatedSince) filter.updatedAt = { $gt: new Date(updatedSince) };
     const items = await ProgressItem.find(filter);
     const map = {};
-    for (const it of items) map[it.itemId] = { done: it.done, completedAt: it.completedAt, updatedAt: it.updatedAt, version: it.version };
+    for (const it of items) map[it.itemId] = { done: it.done, completedAt: it.completedAt, updatedAt: it.updatedAt, version: it.version, answer: serializeAnswer(it.answer || {}) };
     res.json({ items: map, serverCursor: new Date().toISOString() });
   } catch (error) { console.error('Error in getProgressItems:', error); next(error); }
 };
@@ -136,20 +171,134 @@ export const getProgressItems = async (req, res, next) => {
 export const patchProgressItem = async (req, res, next) => {
   try {
     const goal = await Goal.findById(req.params.goalId).select('ownerId visibility');
-    if (!goal) throw new ApiError(404, 'Goal not found', 'NOT_FOUND');
-    if (goal.visibility === 'private' && goal.ownerId.toString() !== req.user._id.toString()) throw new ApiError(403, 'Forbidden', 'FORBIDDEN');
-    const { done, completedAt, clientMutationId, version } = req.body;
+    assertGoalAccess(goal, req.user._id);
+    const { done, completedAt, clientMutationId, version, answer } = req.body || {};
     let item = await ProgressItem.findOne({ goalId: goal._id, itemId: req.params.itemId });
     if (item && version !== undefined && version !== item.version) throw new ApiError(412, 'Stale version', 'PRECONDITION_FAILED');
     if (!item) item = new ProgressItem({ goalId: goal._id, itemId: req.params.itemId });
-    if (done !== undefined) item.done = done;
+    if (done !== undefined) item.done = !!done;
     if (completedAt !== undefined) item.completedAt = completedAt ? new Date(completedAt) : null;
+    if (answer && typeof answer === 'object') {
+      if (Array.isArray(answer.links)) item.answer.links = normalizeLinks(answer.links);
+      if (answer.note !== undefined) item.answer.note = String(answer.note || '').slice(0, 5000);
+      item.answer.updatedAt = new Date();
+    }
     if (clientMutationId) item.clientMutationId = clientMutationId;
     item.version += 1;
     item.updatedAt = new Date();
     await item.save();
-    res.json({ success: true, item: { itemId: item.itemId, done: item.done, completedAt: item.completedAt, updatedAt: item.updatedAt, version: item.version } });
+    res.json({ success: true, item: { itemId: item.itemId, done: item.done, completedAt: item.completedAt, updatedAt: item.updatedAt, version: item.version, answer: serializeAnswer(item.answer || {}) } });
   } catch (error) { console.error('Error in patchProgressItem:', error); next(error); }
+};
+
+export const upsertProgressAnswer = async (req, res, next) => {
+  try {
+    const goal = await Goal.findById(req.params.goalId).select('ownerId visibility');
+    assertGoalAccess(goal, req.user._id);
+    const { links, note, version } = req.body || {};
+    let item = await ProgressItem.findOne({ goalId: goal._id, itemId: req.params.itemId });
+    if (item && version !== undefined && version !== item.version) throw new ApiError(412, 'Stale version', 'PRECONDITION_FAILED');
+    if (!item) item = new ProgressItem({ goalId: goal._id, itemId: req.params.itemId });
+    if (links !== undefined) item.answer.links = normalizeLinks(links);
+    if (note !== undefined) item.answer.note = String(note || '').slice(0, 5000);
+    item.answer.updatedAt = new Date();
+    item.version += 1;
+    item.updatedAt = new Date();
+    await item.save();
+    res.json({ success: true, item: { itemId: item.itemId, done: item.done, version: item.version, answer: serializeAnswer(item.answer || {}) } });
+  } catch (error) { console.error('Error in upsertProgressAnswer:', error); next(error); }
+};
+
+export const uploadProgressAnswerFiles = async (req, res, next) => {
+  try {
+    const goal = await Goal.findById(req.params.goalId).select('ownerId visibility');
+    assertGoalAccess(goal, req.user._id);
+    const files = req.files || [];
+    if (!files.length) throw new ApiError(400, 'No files uploaded', 'VALIDATION_ERROR');
+    let item = await ProgressItem.findOne({ goalId: goal._id, itemId: req.params.itemId });
+    if (!item) item = new ProgressItem({ goalId: goal._id, itemId: req.params.itemId });
+    const existing = item.answer?.files || [];
+    if (existing.length + files.length > 10) throw new ApiError(400, 'Maximum 10 files per task answer', 'VALIDATION_ERROR');
+    for (const f of files) {
+      const key = path.relative(path.resolve(process.cwd(), 'uploads'), f.path).replace(/\\/g, '/');
+      item.answer.files.push({
+        name: f.originalname,
+        originalName: f.originalname,
+        mimeType: f.mimetype,
+        size: f.size,
+        key,
+        url: `/api/v1${publicFileUrl(req.params.goalId, req.params.itemId, 'PENDING')}`,
+        provider: 'local',
+        uploadedAt: new Date(),
+      });
+    }
+    item.answer.updatedAt = new Date();
+    item.version += 1;
+    item.updatedAt = new Date();
+    await item.save();
+    let changed = false;
+    for (const f of item.answer.files) {
+      const wanted = `/api/v1${publicFileUrl(req.params.goalId, req.params.itemId, String(f._id))}`;
+      if (f.url !== wanted) { f.url = wanted; changed = true; }
+    }
+    if (changed) await item.save();
+    res.status(201).json({ success: true, item: { itemId: item.itemId, version: item.version, answer: serializeAnswer(item.answer || {}) } });
+  } catch (error) {
+    for (const f of (req.files || [])) { try { if (f.path && fsSync.existsSync(f.path)) fsSync.unlinkSync(f.path); } catch {} }
+    console.error('Error in uploadProgressAnswerFiles:', error);
+    next(error);
+  }
+};
+
+export const deleteProgressAnswerFile = async (req, res, next) => {
+  try {
+    const goal = await Goal.findById(req.params.goalId).select('ownerId visibility');
+    assertGoalAccess(goal, req.user._id);
+    const item = await ProgressItem.findOne({ goalId: goal._id, itemId: req.params.itemId });
+    if (!item) throw new ApiError(404, 'Progress item not found', 'NOT_FOUND');
+    const file = (item.answer?.files || []).find((f) => String(f._id) === String(req.params.fileId));
+    if (!file) throw new ApiError(404, 'File not found', 'NOT_FOUND');
+    await deleteStoredFile(file.key);
+    item.answer.files = item.answer.files.filter((f) => String(f._id) !== String(req.params.fileId));
+    item.answer.updatedAt = new Date();
+    item.version += 1;
+    item.updatedAt = new Date();
+    await item.save();
+    res.json({ success: true, item: { itemId: item.itemId, version: item.version, answer: serializeAnswer(item.answer || {}) } });
+  } catch (error) { console.error('Error in deleteProgressAnswerFile:', error); next(error); }
+};
+
+export const deleteProgressAnswerLink = async (req, res, next) => {
+  try {
+    const goal = await Goal.findById(req.params.goalId).select('ownerId visibility');
+    assertGoalAccess(goal, req.user._id);
+    const item = await ProgressItem.findOne({ goalId: goal._id, itemId: req.params.itemId });
+    if (!item) throw new ApiError(404, 'Progress item not found', 'NOT_FOUND');
+    const before = (item.answer?.links || []).length;
+    item.answer.links = (item.answer.links || []).filter((l) => String(l._id) !== String(req.params.linkId));
+    if (item.answer.links.length === before) throw new ApiError(404, 'Link not found', 'NOT_FOUND');
+    item.answer.updatedAt = new Date();
+    item.version += 1;
+    item.updatedAt = new Date();
+    await item.save();
+    res.json({ success: true, item: { itemId: item.itemId, version: item.version, answer: serializeAnswer(item.answer || {}) } });
+  } catch (error) { console.error('Error in deleteProgressAnswerLink:', error); next(error); }
+};
+
+export const downloadProgressAnswerFile = async (req, res, next) => {
+  try {
+    const goal = await Goal.findById(req.params.goalId).select('ownerId visibility');
+    assertGoalAccess(goal, req.user._id);
+    const item = await ProgressItem.findOne({ goalId: goal._id, itemId: req.params.itemId });
+    if (!item) throw new ApiError(404, 'Progress item not found', 'NOT_FOUND');
+    const file = (item.answer?.files || []).find((f) => String(f._id) === String(req.params.fileId));
+    if (!file) throw new ApiError(404, 'File not found', 'NOT_FOUND');
+    const abs = absPathFromKey(file.key);
+    if (!fsSync.existsSync(abs)) throw new ApiError(404, 'Stored file missing', 'NOT_FOUND');
+    res.setHeader('Content-Type', file.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `inline; filename="` + String(file.originalName || file.name || 'file').replace(/"/g, '') + `"`);
+    fsSync.createReadStream(abs).pipe(res);
+  } catch (error) { console.error('Error in downloadProgressAnswerFile:', error); next(error); }
 };
 
 export const batchProgress = async (req, res, next) => {
@@ -233,3 +382,4 @@ export const getActivity = async (req, res, next) => {
   } catch (error) { console.error('Error in getActivity:', error); next(error); }
 };
 export { hash };
+
