@@ -1,4 +1,4 @@
-import express from 'express';
+﻿import express from 'express';
 import { protect } from '../middleware/auth.js';
 import * as c from '../controllers/settingsController.js';
 
@@ -13,5 +13,7 @@ router.post('/2fa/setup', c.setup2FA);
 router.post('/2fa/verify', c.verify2FA);
 router.post('/2fa/disable', c.disable2FA);
 router.get('/export', c.exportData);
+router.post('/avatar', c.uploadAvatar);
+router.delete('/avatar', c.deleteAvatar);
 
 export default router;

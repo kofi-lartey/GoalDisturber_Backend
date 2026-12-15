@@ -59,6 +59,16 @@ const UserSchema = new mongoose.Schema({
   telegramChatId: { type: String, default: null, index: true },
   telegramLinked: { type: Boolean, default: false },
   telegramLinkedAt: { type: Date, default: null },
+  profileImage: {
+    publicId: { type: String, default: null },
+    secureUrl: { type: String, default: null },
+    format: { type: String, default: null },
+    width: { type: Number, default: null },
+    height: { type: Number, default: null },
+    bytes: { type: Number, default: null },
+    version: { type: Number, default: null },
+    uploadedAt: { type: Date, default: null },
+  },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },
 }, { timestamps: true });
@@ -91,6 +101,17 @@ UserSchema.methods.toPublic = function () {
     sex: this.sex,
     status: this.status,
     settings: this.settings || {},
+    profileImage: this.profileImage?.secureUrl
+      ? {
+          publicId: this.profileImage.publicId,
+          secureUrl: this.profileImage.secureUrl,
+          version: this.profileImage.version ?? null,
+          width: this.profileImage.width ?? null,
+          height: this.profileImage.height ?? null,
+          format: this.profileImage.format ?? null,
+          uploadedAt: this.profileImage.uploadedAt ?? null,
+        }
+      : null,
     createdAt: this.createdAt,
     updatedAt: this.updatedAt,
   };

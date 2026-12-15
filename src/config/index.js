@@ -9,4 +9,10 @@ export const config = {
   jwtRefreshExpire: process.env.JWT_REFRESH_EXPIRE || '30d',
   corsOrigin: (process.env.CORS_ORIGIN || 'http://localhost:5173,https://goaldisturber.netlify.app').split(',').map(s=>s.trim()),
   cookieSecure: process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === 'true',
+  cloudinary: {
+    cloudName: process.env.CLOUDINARY_CLOUD_NAME || '',
+    apiKey: process.env.CLOUDINARY_API_KEY || '',
+    apiSecret: process.env.CLOUDINARY_API_SECRET || '',
+    folder: process.env.CLOUDINARY_PROFILE_FOLDER || 'goaldisturber/profiles',
+  },
 };

@@ -1,14 +1,15 @@
-import User from '../models/User.js';
+﻿import User from '../models/User.js';
 import Goal from '../models/Goal.js';
 import ProgressItem from '../models/ProgressItem.js';
 import { ApiError } from '../utils/ApiError.js';
 import crypto from 'crypto';
-import bcrypt from 'bcryptjs';
+import { uploadProfileImage, deleteProfileImage } from '../services/profileImageService.js';
+import { uploadAvatar as uploadAvatarMiddleware } from '../middleware/uploadProfileImage.js';
 
 export const getSettings = async (req, res, next) => {
   try {
     const user = await User.findById(req.user._id).select('+settings.security.twoFactorSecret');
-    res.json({ success: true, settings: user.settings || {}, email: user.email });
+    res.json({ success: true, settings: user.settings || {}, email: user.email, profileImage: user.toPublic().profileImage });
   } catch (e) { console.error('Error in getSettings:', e); next(e); }
 };
 
@@ -71,7 +72,6 @@ export const verify2FA = async (req, res, next) => {
     const user = await User.findById(req.user._id).select('+settings.security.twoFactorSecret');
     const secret = user.settings?.security?.twoFactorSecret;
     if (!secret) throw new ApiError(400, '2FA not set up', 'NOT_SETUP');
-    // Without a TOTP library, accept any 6-digit code as verification placeholder.
     if (!/^\d{6}$/.test(String(code))) throw new ApiError(400, 'Invalid code format', 'INVALID_CODE');
     user.settings.security.twoFactorEnabled = true;
     await user.save();
@@ -106,4 +106,51 @@ export const exportData = async (req, res, next) => {
     res.setHeader('Content-Disposition', 'attachment; filename="goaldisturber-export.json"');
     res.send(JSON.stringify(payload, null, 2));
   } catch (e) { console.error('Error in exportData:', e); next(e); }
+};
+
+function runUpload(req, res) {
+  return new Promise((resolve, reject) => {
+    uploadAvatarMiddleware(req, res, (err) => {
+      if (err) return reject(err);
+      resolve();
+    });
+  });
+}
+
+export const uploadAvatar = async (req, res, next) => {
+  try {
+    await runUpload(req, res);
+    if (!req.file) throw new ApiError(400, 'No image file provided', 'NO_FILE');
+    const user = await User.findById(req.user._id);
+    if (!user) throw new ApiError(404, 'User not found', 'NOT_FOUND');
+
+    const previousPublicId = user.profileImage?.publicId || null;
+    const uploaded = await uploadProfileImage(req.file.buffer, user._id.toString());
+    if (previousPublicId && previousPublicId !== uploaded.publicId) {
+      await deleteProfileImage(previousPublicId);
+    }
+
+    user.profileImage = uploaded;
+    await user.save();
+    res.json({ success: true, profileImage: user.toPublic().profileImage });
+  } catch (e) {
+    if (e?.message?.includes('Only JPEG, PNG, or WebP')) return next(new ApiError(400, e.message, 'INVALID_FILE_TYPE'));
+    if (e?.code === 'LIMIT_FILE_SIZE') return next(new ApiError(400, 'Image must be 5 MB or smaller', 'FILE_TOO_LARGE'));
+    console.error('Error in uploadAvatar:', e);
+    next(e);
+  }
+};
+
+export const deleteAvatar = async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user._id);
+    if (!user) throw new ApiError(404, 'User not found', 'NOT_FOUND');
+    if (user.profileImage?.publicId) {
+      await deleteProfileImage(user.profileImage.publicId);
+    }
+    user.profileImage = undefined;
+    user.markModified('profileImage');
+    await user.save();
+    res.json({ success: true, profileImage: null });
+  } catch (e) { console.error('Error in deleteAvatar:', e); next(e); }
 };
