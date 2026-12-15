@@ -43,7 +43,7 @@ async function buildUserEvents(userId, from, to) {
       events.push({
         id: `goal-${g._id}-month-${m.number || idx+1}`,
         type: 'month',
-        title: `${g.title} â€” Month ${m.number || idx+1}${m.title ? `: ${m.title}` : ''}`,
+        title: `${g.title} — Month ${m.number || idx+1}${m.title ? `: ${m.title}` : ''}`,
         start: start.toISOString(),
         end: new Date(start.getTime() + 60*60*1000).toISOString(),
         goalId: String(g._id),
@@ -363,7 +363,7 @@ export const microsoftSync = async (req, res, next) => {
         body: { contentType: 'text', content: `Source: ${ev.source || 'goal-disturber'}` },
         start: { dateTime: start.toISOString(), timeZone: 'UTC' },
         end: { dateTime: end.toISOString(), timeZone: 'UTC' },
-        iCalUId: icalUid,
+        iCalUID: icalUid,
       };
       try {
         const r = await fetch('https://graph.microsoft.com/v1.0/me/events', {

@@ -1,4 +1,4 @@
-﻿import mongoose from 'mongoose';
+import mongoose from 'mongoose';
 import { NotificationPreference, Notification, PushSubscription, Device, WebhookEvent } from '../models/Notification.js';
 import { ApiError } from '../utils/ApiError.js';
 import { Integration } from '../models/Integration.js';
@@ -146,7 +146,7 @@ export const telegramWebhook = async (req, res, next) => {
     if (text.startsWith('/start')) {
       const token = text.split(/\s+/)[1];
       if (!token) {
-        // No token â€” just greet
+        // No token — just greet
         await sendTelegramMessage(chatId, 'Welcome to GoalDistuber! Link your account from Settings to receive daily task reminders.');
         return res.sendStatus(200);
       }
@@ -160,13 +160,13 @@ export const telegramWebhook = async (req, res, next) => {
       });
 
       if (!integration) {
-        await sendTelegramMessage(chatId, 'âŒ This link is invalid or has expired. Please generate a new one from GoalDistuber Settings.');
+        await sendTelegramMessage(chatId, '❌ This link is invalid or has expired. Please generate a new one from GoalDistuber Settings.');
         return res.sendStatus(200);
       }
 
       const user = await User.findById(integration.userId);
       if (!user) {
-        await sendTelegramMessage(chatId, 'âŒ Account not found. Please try again.');
+        await sendTelegramMessage(chatId, '❌ Account not found. Please try again.');
         return res.sendStatus(200);
       }
 
@@ -186,7 +186,7 @@ export const telegramWebhook = async (req, res, next) => {
       integration.connectedAt = new Date();
       await integration.save();
 
-      await sendTelegramMessage(chatId, 'âœ… Telegram linked! You\'ll receive daily task reminders here.\n\nUse /stop to pause notifications anytime.');
+      await sendTelegramMessage(chatId, '✅ Telegram linked! You\'ll receive daily task reminders here.\n\nUse /stop to pause notifications anytime.');
       return res.sendStatus(200);
     }
 
@@ -201,7 +201,7 @@ export const telegramWebhook = async (req, res, next) => {
           { userId: user._id, provider: 'telegram' },
           { status: 'disconnected' }
         );
-        await sendTelegramMessage(chatId, 'â¸ Daily reminders paused. Re-link anytime from GoalDistuber Settings.');
+        await sendTelegramMessage(chatId, '⏸ Daily reminders paused. Re-link anytime from GoalDistuber Settings.');
       } else {
         await sendTelegramMessage(chatId, 'No linked account found.');
       }
@@ -215,7 +215,7 @@ export const telegramWebhook = async (req, res, next) => {
         await sendTelegramMessage(chatId, 'Not linked. Connect from GoalDistuber Settings.');
       } else {
         await sendTelegramMessage(chatId,
-          `âœ… Linked to GoalDistuber\n` +
+          `✅ Linked to GoalDistuber\n` +
           `Notifications: ${user.settings?.notifications?.telegram ? 'ON' : 'OFF'}\n` +
           `Frequency: ${user.settings?.notifications?.telegramFrequency || 'daily'}`
         );
