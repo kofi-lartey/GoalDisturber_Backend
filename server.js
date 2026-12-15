@@ -24,6 +24,15 @@ import * as dash from './src/controllers/dashboardController.js';
 import { config } from './src/config/index.js';
 
 const app = express();
+// Authenticated API responses must never be cached or revalidated by URL
+// alone: Express's default ETag is derived only from the body, so a browser
+// revalidating with If-None-Match gets a bodyless 304 for /goals etc. and
+// the fetch layer surfaces that instead of the cached payload.
+app.set('etag', false);
+app.use('/api/v1', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 connectDB();
 
 app.use(helmet());
