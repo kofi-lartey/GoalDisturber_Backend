@@ -18,11 +18,18 @@ const normalizeSex = (value) => {
   return map[v];
 };
 
+const refreshCookieOptions = {
+  httpOnly: true,
+  secure: config.cookieSecure,
+  // The frontend (Netlify) and API (Render) are different sites. A Strict
+  // cookie is withheld on cross-site requests, which silently breaks token
+  // refresh in production while appearing to work on localhost (same-site).
+  // Secure cookies must use SameSite=None to be sent cross-site.
+  sameSite: config.cookieSecure ? 'none' : 'strict',
+  path: '/api/v1/auth/refresh',
+};
 const setRefreshCookie = (res, token) => {
-  res.cookie('refreshToken', token, {
-    httpOnly: true, secure: config.cookieSecure, sameSite: 'strict',
-    path: '/api/v1/auth/refresh', maxAge: 30 * 24 * 60 * 60 * 1000,
-  });
+  res.cookie('refreshToken', token, { ...refreshCookieOptions, maxAge: 30 * 24 * 60 * 60 * 1000 });
 };
 
 export const signup = async (req, res, next) => {
@@ -175,7 +182,7 @@ export const logout = async (req, res, next) => {
         await req.user.save();
       }
     }
-    res.clearCookie('refreshToken', { path: '/api/v1/auth/refresh' });
+    res.clearCookie('refreshToken', refreshCookieOptions);
     res.json({ success: true });
   } catch (e) { console.error('Error in logout:', e); next(e); }
 };
@@ -272,7 +279,7 @@ export const deleteAccount = async (req, res, next) => {
     req.user.status = 'deleted';
     req.user.refreshTokens = [];
     await req.user.save();
-    res.clearCookie('refreshToken', { path: '/api/v1/auth/refresh' });
+    res.clearCookie('refreshToken', refreshCookieOptions);
     res.json({ success: true });
   } catch (error) {
     console.error('Error in auth controller:', error);
