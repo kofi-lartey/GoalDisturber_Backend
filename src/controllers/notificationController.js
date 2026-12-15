@@ -234,7 +234,10 @@ export const telegramWebhook = async (req, res, next) => {
 async function sendTelegramMessage(chatId, text) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) {
-    console.log('[TELEGRAM:dev]', chatId, text);
+    // Webhook replies must never fail the webhook (Telegram retries), but a
+    // missing token in production must be loud in logs, not fake-success.
+    if (process.env.NODE_ENV === 'production') console.error('[TELEGRAM:not-configured] TELEGRAM_BOT_TOKEN missing; reply to chat', chatId, 'not sent:', text);
+    else console.log('[TELEGRAM:dev]', chatId, text);
     return;
   }
   try {

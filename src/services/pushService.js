@@ -29,7 +29,13 @@ async function ensureConfigured() {
 
 export async function sendPush({ subscription, title, body, data }) {
   const wp = await getWebPush();
-  if (!wp || !(await ensureConfigured())) { console.log('[PUSH:dev]', subscription?.endpoint, title); return { ok: true, dev: true }; }
+  if (!wp || !(await ensureConfigured())) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('NOT_CONFIGURED: VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY not set or web-push unavailable (push delivery skipped)');
+    }
+    console.log('[PUSH:dev]', subscription?.endpoint, title);
+    return { ok: true, dev: true };
+  }
   const payload = JSON.stringify({ title, body, data: data || {} });
   const res = await wp.sendNotification(subscription, payload);
   return { ok: true, statusCode: res.statusCode };

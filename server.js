@@ -21,6 +21,8 @@ import adminRoute from './src/routes/adminRoute.js';
 import internalRoute from './src/routes/internalRoute.js';
 import superAdminRoute from './src/routes/superAdminRoute.js';
 import * as dash from './src/controllers/dashboardController.js';
+import { startNotificationWorker } from './src/workers/notificationWorker.js';
+import { registerTelegramWebhook } from './src/services/messagingService.js';
 import { config } from './src/config/index.js';
 
 const app = express();
@@ -66,6 +68,15 @@ app.use('/api/v1/admin', adminRoute);
 app.use('/api/v1/superadmin', superAdminRoute);
 app.use('/api/v1/me', notificationRoute);
 app.use('/api/v1/webhooks', webhookRoute);
+// Cron/internal triggers (scheduler + manual dispatch). Previously imported
+// but never mounted, so external cron jobs hit a 404. Guarded by a shared
+// secret: without INTERNAL_SECRET set the routes refuse to serve at all.
+app.use('/api/v1/internal', (req, res, next) => {
+  const secret = process.env.INTERNAL_SECRET;
+  if (!secret) return res.status(503).json({ error: { code: 'NOT_CONFIGURED', message: 'INTERNAL_SECRET not set' } });
+  if (req.headers['x-internal-secret'] !== secret) return res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Invalid internal secret' } });
+  next();
+}, internalRoute);
 app.get('/api/v1/me/dashboard', protect, dash.getDashboard);
 app.get('/api/v1/me/today', protect, dash.getToday);
 app.get('/api/v1/me/insights', protect, dash.getInsights);
@@ -76,5 +87,15 @@ app.use(errorHandler);
 
 const PORT = config.port;
 const server = app.listen(PORT, () => console.log(`Server running in ${config.nodeEnv} mode on port ${PORT}`));
+// Dispatch queued notifications from this process. The worker used to be a
+// standalone script that nothing started in production, so queued
+// notifications were never sent. Set DISABLE_NOTIFICATION_WORKER=true when
+// running `npm run worker` as a separate process instead.
+if (process.env.DISABLE_NOTIFICATION_WORKER !== 'true') startNotificationWorker();
+// Ensure Telegram delivers /start linking updates to us. No-op with a log
+// line when the bot token or public base URL is not configured.
+if (process.env.TELEGRAM_AUTO_WEBHOOK !== 'false') {
+  registerTelegramWebhook().catch((e) => console.error('[TELEGRAM] webhook registration failed:', e.message));
+}
 process.on('unhandledRejection', (err) => { console.log(`Error: ${err.message}`); server.close(() => process.exit(1)); });
 export default app;

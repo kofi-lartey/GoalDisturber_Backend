@@ -103,13 +103,88 @@ export const exportIcs = async (req, res, next) => {
 };
 
 function getBaseUrl(req) {
-  return process.env.APP_BASE_URL || process.env.FRONTEND_URL || `${req.protocol}://${req.get('host')}`;
+  // Backend base URL only. Falling back to FRONTEND_URL here produced a
+  // Google redirect_uri on the Netlify domain where no API route exists.
+  return process.env.APP_BASE_URL || `${req.protocol}://${req.get('host')}`;
+}
+
+function googleRedirectUri(req) {
+  return process.env.GOOGLE_REDIRECT_URI || `${getBaseUrl(req)}/api/v1/integrations/google-calendar/callback`;
+}
+
+async function exchangeGoogleToken(params) {
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: process.env.GOOGLE_CLIENT_ID || '',
+      client_secret: process.env.GOOGLE_CLIENT_SECRET || '',
+      ...params,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.access_token) {
+    throw new Error(`Google token exchange failed (${res.status}): ${data?.error_description || data?.error || 'unknown error'}`);
+  }
+  return data;
+}
+
+async function ensureGoogleAccessToken(integration) {
+  const expiresAt = integration.meta?.tokenExpiresAt ? Number(integration.meta.tokenExpiresAt) : 0;
+  if (integration.accessToken && expiresAt > Date.now() + 60000) return integration.accessToken;
+  if (!integration.refreshToken) throw new ApiError(400, 'Google Calendar token expired — reconnect Google Calendar', 'TOKEN_EXPIRED');
+  const data = await exchangeGoogleToken({ grant_type: 'refresh_token', refresh_token: integration.refreshToken });
+  integration.accessToken = data.access_token;
+  if (data.refresh_token) integration.refreshToken = data.refresh_token;
+  integration.meta = {
+    ...(integration.meta || {}),
+    tokenExpiresAt: Date.now() + (data.expires_in ? data.expires_in * 1000 : 3600000),
+  };
+  await integration.save();
+  return integration.accessToken;
+}
+
+function microsoftRedirectUri(req) {
+  return process.env.MICROSOFT_REDIRECT_URI || `${getBaseUrl(req)}/api/v1/integrations/microsoft-calendar/callback`;
+}
+
+async function exchangeMicrosoftToken(params) {
+  const res = await fetch('https://login.microsoftonline.com/common/oauth2/v2.0/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: process.env.MICROSOFT_CLIENT_ID || '',
+      client_secret: process.env.MICROSOFT_CLIENT_SECRET || '',
+      scope: 'offline_access Calendars.ReadWrite',
+      ...params,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.access_token) {
+    throw new Error(`Microsoft token exchange failed (${res.status}): ${data?.error_description || data?.error || 'unknown error'}`);
+  }
+  return data;
+}
+
+async function ensureMicrosoftAccessToken(integration) {
+  const expiresAt = integration.meta?.tokenExpiresAt ? Number(integration.meta.tokenExpiresAt) : 0;
+  if (integration.accessToken && expiresAt > Date.now() + 60000) return integration.accessToken;
+  if (!integration.refreshToken) throw new ApiError(400, 'Microsoft Calendar token expired — reconnect Microsoft Calendar', 'TOKEN_EXPIRED');
+  const data = await exchangeMicrosoftToken({ grant_type: 'refresh_token', refresh_token: integration.refreshToken });
+  integration.accessToken = data.access_token;
+  if (data.refresh_token) integration.refreshToken = data.refresh_token;
+  integration.meta = {
+    ...(integration.meta || {}),
+    tokenExpiresAt: Date.now() + (data.expires_in ? data.expires_in * 1000 : 3600000),
+  };
+  await integration.save();
+  return integration.accessToken;
 }
 
 export const googleConnect = async (req, res, next) => {
   try {
     const clientId = process.env.GOOGLE_CLIENT_ID;
-    const redirectUri = process.env.GOOGLE_REDIRECT_URI || `${getBaseUrl(req)}/api/v1/integrations/google-calendar/callback`;
+    const redirectUri = googleRedirectUri(req);
     if (!clientId) return res.status(503).json({ error: { code: 'NOT_CONFIGURED', message: 'Google Calendar is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_REDIRECT_URI.' } });
     const state = crypto.randomBytes(16).toString('hex');
     await Integration.findOneAndUpdate(
@@ -126,15 +201,37 @@ export const googleCallback = async (req, res, next) => {
   try {
     const { code, state, error } = req.query;
     const frontend = process.env.FRONTEND_URL || 'http://localhost:5173';
-    if (error) return res.redirect(`${frontend}/#/settings?calendar=google&status=error`);
+    if (error || !code || !state) return res.redirect(`${frontend}/settings?calendar=google&status=error`);
     const record = await Integration.findOne({ provider: 'google-calendar', 'meta.state': state });
-    if (record) {
-      record.status = code ? 'connected' : 'pending';
-      record.meta = { ...(record.meta || {}), code: code || null, connectedVia: 'oauth-callback' };
+    if (!record) return res.redirect(`${frontend}/settings?calendar=google&status=error`);
+    // Exchange the authorization code for real tokens. Previously the code
+    // was merely stored and the integration marked "connected" with no
+    // usable token, so sync could never actually reach Google.
+    try {
+      const data = await exchangeGoogleToken({
+        code,
+        redirect_uri: googleRedirectUri(req),
+        grant_type: 'authorization_code',
+      });
+      record.accessToken = data.access_token;
+      if (data.refresh_token) record.refreshToken = data.refresh_token;
+      record.meta = {
+        ...(record.meta || {}),
+        tokenExpiresAt: Date.now() + (data.expires_in ? data.expires_in * 1000 : 3600000),
+        scope: data.scope || null,
+        connectedVia: 'oauth-callback',
+      };
+      record.status = 'connected';
       record.connectedAt = new Date();
       await record.save();
+      return res.redirect(`${frontend}/settings?calendar=google&status=connected`);
+    } catch (e) {
+      console.error('Google token exchange failed:', e.message);
+      record.status = 'pending';
+      record.meta = { ...(record.meta || {}), lastTokenError: String(e.message).slice(0, 300) };
+      await record.save();
+      return res.redirect(`${frontend}/settings?calendar=google&status=error`);
     }
-    return res.redirect(`${frontend}/#/settings?calendar=google&status=connected`);
   } catch (e) { console.error('Error in googleCallback:', e); next(e); }
 };
 
@@ -142,17 +239,67 @@ export const googleSync = async (req, res, next) => {
   try {
     const integration = await Integration.findOne({ userId: req.user._id, provider: 'google-calendar' });
     if (!integration || integration.status !== 'connected') throw new ApiError(400, 'Google Calendar not connected', 'NOT_CONNECTED');
+    const accessToken = await ensureGoogleAccessToken(integration);
     const items = await buildUserEvents(req.user._id);
-    integration.meta = { ...(integration.meta || {}), lastSyncAt: new Date().toISOString(), lastSyncCount: items.length };
+
+    let inserted = 0;
+    let skipped = 0;
+    let failed = 0;
+    for (const ev of items) {
+      const start = new Date(ev.start);
+      let end = new Date(ev.end || ev.start);
+      if (Number.isNaN(end.getTime()) || end <= start) end = new Date(start.getTime() + 30 * 60000);
+      const icalUid = `gd-${crypto.createHash('sha256').update(`${req.user._id}:${ev.id}`).digest('hex').slice(0, 32)}@goaldisturber`;
+      const body = {
+        summary: ev.title || 'GoalDisturber Event',
+        description: `Source: ${ev.source || 'goal-disturber'}`,
+        start: { dateTime: start.toISOString() },
+        end: { dateTime: end.toISOString() },
+        iCalUID: icalUid,
+        extendedProperties: { private: { goalDisturberId: String(ev.id), source: 'goal-disturber' } },
+      };
+      try {
+        const r = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (r.ok) inserted += 1;
+        else if (r.status === 409) skipped += 1; // same iCalUID already on the calendar
+        else {
+          failed += 1;
+          console.error('Google event insert failed:', r.status, await r.text().then((t) => t.slice(0, 300)).catch(() => ''));
+        }
+      } catch (e) {
+        failed += 1;
+        console.error('Google event insert error:', e.message);
+      }
+    }
+
+    integration.meta = {
+      ...(integration.meta || {}),
+      lastSyncAt: new Date().toISOString(),
+      lastSyncCount: items.length,
+      lastSyncInserted: inserted,
+      lastSyncSkipped: skipped,
+      lastSyncFailed: failed,
+    };
     await integration.save();
-    res.json({ success: true, synced: items.length, message: 'Events prepared. Add Google token exchange (GOOGLE_CLIENT_SECRET) to push events to Google Calendar API.' });
+    res.json({
+      success: true,
+      synced: items.length,
+      inserted,
+      skipped,
+      failed,
+      message: `Synced ${items.length} events to Google Calendar (${inserted} inserted, ${skipped} already present${failed ? `, ${failed} failed` : ''}).`,
+    });
   } catch (e) { console.error('Error in googleSync:', e); next(e); }
 };
 
 export const microsoftConnect = async (req, res, next) => {
   try {
     const clientId = process.env.MICROSOFT_CLIENT_ID;
-    const redirectUri = process.env.MICROSOFT_REDIRECT_URI || `${getBaseUrl(req)}/api/v1/integrations/microsoft-calendar/callback`;
+    const redirectUri = microsoftRedirectUri(req);
     if (!clientId) return res.status(503).json({ error: { code: 'NOT_CONFIGURED', message: 'Microsoft Calendar is not configured. Set MICROSOFT_CLIENT_ID and MICROSOFT_REDIRECT_URI.' } });
     const state = crypto.randomBytes(16).toString('hex');
     await Integration.findOneAndUpdate({ userId: req.user._id, provider: 'microsoft-calendar' }, { userId: req.user._id, provider: 'microsoft-calendar', status: 'pending', meta: { state } }, { upsert: true, returnDocument: 'after' });
@@ -165,16 +312,95 @@ export const microsoftCallback = async (req, res, next) => {
   try {
     const { code, state, error } = req.query;
     const frontend = process.env.FRONTEND_URL || 'http://localhost:5173';
-    if (error) return res.redirect(`${frontend}/#/settings?calendar=microsoft&status=error`);
+    if (error || !code || !state) return res.redirect(`${frontend}/settings?calendar=microsoft&status=error`);
     const record = await Integration.findOne({ provider: 'microsoft-calendar', 'meta.state': state });
-    if (record) {
-      record.status = code ? 'connected' : 'pending';
-      record.meta = { ...(record.meta || {}), code: code || null, connectedVia: 'oauth-callback' };
+    if (!record) return res.redirect(`${frontend}/settings?calendar=microsoft&status=error`);
+    try {
+      const data = await exchangeMicrosoftToken({
+        code,
+        redirect_uri: microsoftRedirectUri(req),
+        grant_type: 'authorization_code',
+      });
+      record.accessToken = data.access_token;
+      if (data.refresh_token) record.refreshToken = data.refresh_token;
+      record.meta = {
+        ...(record.meta || {}),
+        tokenExpiresAt: Date.now() + (data.expires_in ? data.expires_in * 1000 : 3600000),
+        scope: data.scope || null,
+        connectedVia: 'oauth-callback',
+      };
+      record.status = 'connected';
       record.connectedAt = new Date();
       await record.save();
+      return res.redirect(`${frontend}/settings?calendar=microsoft&status=connected`);
+    } catch (e) {
+      console.error('Microsoft token exchange failed:', e.message);
+      record.status = 'pending';
+      record.meta = { ...(record.meta || {}), lastTokenError: String(e.message).slice(0, 300) };
+      await record.save();
+      return res.redirect(`${frontend}/settings?calendar=microsoft&status=error`);
     }
-    return res.redirect(`${frontend}/#/settings?calendar=microsoft&status=connected`);
   } catch (e) { console.error('Error in microsoftCallback:', e); next(e); }
+};
+
+export const microsoftSync = async (req, res, next) => {
+  try {
+    const integration = await Integration.findOne({ userId: req.user._id, provider: 'microsoft-calendar' });
+    if (!integration || integration.status !== 'connected') throw new ApiError(400, 'Microsoft Calendar not connected', 'NOT_CONNECTED');
+    const accessToken = await ensureMicrosoftAccessToken(integration);
+    const items = await buildUserEvents(req.user._id);
+
+    let inserted = 0;
+    let skipped = 0;
+    let failed = 0;
+    for (const ev of items) {
+      const start = new Date(ev.start);
+      let end = new Date(ev.end || ev.start);
+      if (Number.isNaN(end.getTime()) || end <= start) end = new Date(start.getTime() + 30 * 60000);
+      const icalUid = `gd-${crypto.createHash('sha256').update(`${req.user._id}:${ev.id}`).digest('hex').slice(0, 32)}@goaldisturber`;
+      const body = {
+        subject: ev.title || 'GoalDisturber Event',
+        body: { contentType: 'text', content: `Source: ${ev.source || 'goal-disturber'}` },
+        start: { dateTime: start.toISOString(), timeZone: 'UTC' },
+        end: { dateTime: end.toISOString(), timeZone: 'UTC' },
+        iCalUId: icalUid,
+      };
+      try {
+        const r = await fetch('https://graph.microsoft.com/v1.0/me/events', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (r.ok) inserted += 1;
+        else if (r.status === 409) skipped += 1;
+        else {
+          failed += 1;
+          console.error('Microsoft event insert failed:', r.status, await r.text().then((t) => t.slice(0, 300)).catch(() => ''));
+        }
+      } catch (e) {
+        failed += 1;
+        console.error('Microsoft event insert error:', e.message);
+      }
+    }
+
+    integration.meta = {
+      ...(integration.meta || {}),
+      lastSyncAt: new Date().toISOString(),
+      lastSyncCount: items.length,
+      lastSyncInserted: inserted,
+      lastSyncSkipped: skipped,
+      lastSyncFailed: failed,
+    };
+    await integration.save();
+    res.json({
+      success: true,
+      synced: items.length,
+      inserted,
+      skipped,
+      failed,
+      message: `Synced ${items.length} events to Microsoft Calendar (${inserted} inserted, ${skipped} already present${failed ? `, ${failed} failed` : ''}).`,
+    });
+  } catch (e) { console.error('Error in microsoftSync:', e); next(e); }
 };
 
 export const listIntegrations = async (req, res, next) => {
