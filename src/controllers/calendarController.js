@@ -129,11 +129,42 @@ async function exchangeGoogleToken(params) {
   return data;
 }
 
+function tokenExpiredError(label) {
+  return new ApiError(400, `${label} Calendar token expired — reconnect ${label} Calendar`, 'TOKEN_EXPIRED');
+}
+
+// A token with no usable refresh path can never recover on its own. Flip the
+// integration to 'expired' (and drop the dead tokens) so listIntegrations
+// stops reporting it as connected and the UI offers Connect/Reconnect again,
+// instead of failing every sync with the record stuck at status='connected'.
+async function markIntegrationExpired(integration, reason) {
+  integration.status = 'expired';
+  integration.set('accessToken', undefined);
+  integration.set('refreshToken', undefined);
+  const meta = {
+    ...(integration.meta || {}),
+    tokenExpiredAt: new Date().toISOString(),
+    lastTokenError: String(reason || 'token expired').slice(0, 300),
+  };
+  delete meta.state;
+  integration.meta = meta;
+  try { await integration.save(); } catch { /* still surface TOKEN_EXPIRED below */ }
+}
+
 async function ensureGoogleAccessToken(integration) {
   const expiresAt = integration.meta?.tokenExpiresAt ? Number(integration.meta.tokenExpiresAt) : 0;
   if (integration.accessToken && expiresAt > Date.now() + 60000) return integration.accessToken;
-  if (!integration.refreshToken) throw new ApiError(400, 'Google Calendar token expired — reconnect Google Calendar', 'TOKEN_EXPIRED');
-  const data = await exchangeGoogleToken({ grant_type: 'refresh_token', refresh_token: integration.refreshToken });
+  if (!integration.refreshToken) {
+    await markIntegrationExpired(integration, 'no refresh token stored');
+    throw tokenExpiredError('Google');
+  }
+  let data;
+  try {
+    data = await exchangeGoogleToken({ grant_type: 'refresh_token', refresh_token: integration.refreshToken });
+  } catch (e) {
+    await markIntegrationExpired(integration, e.message);
+    throw tokenExpiredError('Google');
+  }
   integration.accessToken = data.access_token;
   if (data.refresh_token) integration.refreshToken = data.refresh_token;
   integration.meta = {
@@ -169,8 +200,17 @@ async function exchangeMicrosoftToken(params) {
 async function ensureMicrosoftAccessToken(integration) {
   const expiresAt = integration.meta?.tokenExpiresAt ? Number(integration.meta.tokenExpiresAt) : 0;
   if (integration.accessToken && expiresAt > Date.now() + 60000) return integration.accessToken;
-  if (!integration.refreshToken) throw new ApiError(400, 'Microsoft Calendar token expired — reconnect Microsoft Calendar', 'TOKEN_EXPIRED');
-  const data = await exchangeMicrosoftToken({ grant_type: 'refresh_token', refresh_token: integration.refreshToken });
+  if (!integration.refreshToken) {
+    await markIntegrationExpired(integration, 'no refresh token stored');
+    throw tokenExpiredError('Microsoft');
+  }
+  let data;
+  try {
+    data = await exchangeMicrosoftToken({ grant_type: 'refresh_token', refresh_token: integration.refreshToken });
+  } catch (e) {
+    await markIntegrationExpired(integration, e.message);
+    throw tokenExpiredError('Microsoft');
+  }
   integration.accessToken = data.access_token;
   if (data.refresh_token) integration.refreshToken = data.refresh_token;
   integration.meta = {
@@ -187,9 +227,11 @@ export const googleConnect = async (req, res, next) => {
     const redirectUri = googleRedirectUri(req);
     if (!clientId) return res.status(503).json({ error: { code: 'NOT_CONFIGURED', message: 'Google Calendar is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_REDIRECT_URI.' } });
     const state = crypto.randomBytes(16).toString('hex');
+    const existing = await Integration.findOne({ userId: req.user._id, provider: 'google-calendar' }).lean();
     await Integration.findOneAndUpdate(
       { userId: req.user._id, provider: 'google-calendar' },
-      { userId: req.user._id, provider: 'google-calendar', status: 'pending', meta: { state } },
+      // Keep a working connection usable if the user abandons this re-consent flow.
+      { userId: req.user._id, provider: 'google-calendar', status: existing?.status === 'connected' ? 'connected' : 'pending', meta: { ...(existing?.meta || {}), state } },
       { upsert: true, returnDocument: 'after' }
     );
     const url = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent('https://www.googleapis.com/auth/calendar.events')}&access_type=offline&prompt=consent&state=${encodeURIComponent(state)}`;
@@ -215,12 +257,16 @@ export const googleCallback = async (req, res, next) => {
       });
       record.accessToken = data.access_token;
       if (data.refresh_token) record.refreshToken = data.refresh_token;
-      record.meta = {
+      if (!record.refreshToken) console.warn('Google OAuth callback returned no refresh_token; sync will require reconnect after access token expiry, user', String(record.userId));
+      const meta = {
         ...(record.meta || {}),
         tokenExpiresAt: Date.now() + (data.expires_in ? data.expires_in * 1000 : 3600000),
         scope: data.scope || null,
         connectedVia: 'oauth-callback',
+        refreshTokenMissing: !record.refreshToken,
       };
+      delete meta.state;
+      record.meta = meta;
       record.status = 'connected';
       record.connectedAt = new Date();
       await record.save();
@@ -238,7 +284,9 @@ export const googleCallback = async (req, res, next) => {
 export const googleSync = async (req, res, next) => {
   try {
     const integration = await Integration.findOne({ userId: req.user._id, provider: 'google-calendar' });
-    if (!integration || integration.status !== 'connected') throw new ApiError(400, 'Google Calendar not connected', 'NOT_CONNECTED');
+    if (!integration) throw new ApiError(400, 'Google Calendar not connected', 'NOT_CONNECTED');
+    if (integration.status === 'expired') throw tokenExpiredError('Google');
+    if (integration.status !== 'connected') throw new ApiError(400, 'Google Calendar not connected', 'NOT_CONNECTED');
     const accessToken = await ensureGoogleAccessToken(integration);
     const items = await buildUserEvents(req.user._id);
 
@@ -293,7 +341,11 @@ export const googleSync = async (req, res, next) => {
       failed,
       message: `Synced ${items.length} events to Google Calendar (${inserted} inserted, ${skipped} already present${failed ? `, ${failed} failed` : ''}).`,
     });
-  } catch (e) { console.error('Error in googleSync:', e); next(e); }
+  } catch (e) {
+    if (e?.code === 'TOKEN_EXPIRED') console.warn('googleSync: Google Calendar token expired for user', String(req.user?._id), '— reconnect required');
+    else console.error('Error in googleSync:', e);
+    next(e);
+  }
 };
 
 export const microsoftConnect = async (req, res, next) => {
@@ -302,7 +354,12 @@ export const microsoftConnect = async (req, res, next) => {
     const redirectUri = microsoftRedirectUri(req);
     if (!clientId) return res.status(503).json({ error: { code: 'NOT_CONFIGURED', message: 'Microsoft Calendar is not configured. Set MICROSOFT_CLIENT_ID and MICROSOFT_REDIRECT_URI.' } });
     const state = crypto.randomBytes(16).toString('hex');
-    await Integration.findOneAndUpdate({ userId: req.user._id, provider: 'microsoft-calendar' }, { userId: req.user._id, provider: 'microsoft-calendar', status: 'pending', meta: { state } }, { upsert: true, returnDocument: 'after' });
+    const existing = await Integration.findOne({ userId: req.user._id, provider: 'microsoft-calendar' }).lean();
+    await Integration.findOneAndUpdate(
+      { userId: req.user._id, provider: 'microsoft-calendar' },
+      { userId: req.user._id, provider: 'microsoft-calendar', status: existing?.status === 'connected' ? 'connected' : 'pending', meta: { ...(existing?.meta || {}), state } },
+      { upsert: true, returnDocument: 'after' }
+    );
     const url = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${encodeURIComponent(clientId)}&response_type=code&redirect_uri=${encodeURIComponent(redirectUri)}&response_mode=query&scope=${encodeURIComponent('offline_access Calendars.ReadWrite')}&state=${encodeURIComponent(state)}`;
     res.json({ url });
   } catch (e) { console.error('Error in microsoftConnect:', e); next(e); }
@@ -323,12 +380,16 @@ export const microsoftCallback = async (req, res, next) => {
       });
       record.accessToken = data.access_token;
       if (data.refresh_token) record.refreshToken = data.refresh_token;
-      record.meta = {
+      if (!record.refreshToken) console.warn('Microsoft OAuth callback returned no refresh_token; sync will require reconnect after access token expiry, user', String(record.userId));
+      const meta = {
         ...(record.meta || {}),
         tokenExpiresAt: Date.now() + (data.expires_in ? data.expires_in * 1000 : 3600000),
         scope: data.scope || null,
         connectedVia: 'oauth-callback',
+        refreshTokenMissing: !record.refreshToken,
       };
+      delete meta.state;
+      record.meta = meta;
       record.status = 'connected';
       record.connectedAt = new Date();
       await record.save();
@@ -346,7 +407,9 @@ export const microsoftCallback = async (req, res, next) => {
 export const microsoftSync = async (req, res, next) => {
   try {
     const integration = await Integration.findOne({ userId: req.user._id, provider: 'microsoft-calendar' });
-    if (!integration || integration.status !== 'connected') throw new ApiError(400, 'Microsoft Calendar not connected', 'NOT_CONNECTED');
+    if (!integration) throw new ApiError(400, 'Microsoft Calendar not connected', 'NOT_CONNECTED');
+    if (integration.status === 'expired') throw tokenExpiredError('Microsoft');
+    if (integration.status !== 'connected') throw new ApiError(400, 'Microsoft Calendar not connected', 'NOT_CONNECTED');
     const accessToken = await ensureMicrosoftAccessToken(integration);
     const items = await buildUserEvents(req.user._id);
 
@@ -400,7 +463,11 @@ export const microsoftSync = async (req, res, next) => {
       failed,
       message: `Synced ${items.length} events to Microsoft Calendar (${inserted} inserted, ${skipped} already present${failed ? `, ${failed} failed` : ''}).`,
     });
-  } catch (e) { console.error('Error in microsoftSync:', e); next(e); }
+  } catch (e) {
+    if (e?.code === 'TOKEN_EXPIRED') console.warn('microsoftSync: Microsoft Calendar token expired for user', String(req.user?._id), '— reconnect required');
+    else console.error('Error in microsoftSync:', e);
+    next(e);
+  }
 };
 
 export const listIntegrations = async (req, res, next) => {
